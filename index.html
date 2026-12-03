@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:; img-src 'self' data: blob:; media-src 'self' data: blob:; frame-src https://www.google.com; connect-src 'self'; form-action 'none'; base-uri 'self'; object-src 'none'">
+<meta name="referrer" content="strict-origin-when-cross-origin">
 <title>Al Wissal | Psychologie &amp; bien-être</title>
 <meta name="description" content="Cabinet Al Wissal : centre pluridisciplinaire de psychologie, neuropsychologie, orthophonie et psychomotricité pour enfants, adolescents et adultes.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -674,7 +676,7 @@ a.card{display:block;text-decoration:none;color:inherit}
     <section class="wrap block" style="padding-top:0">
       <h2 data-reveal>Nous trouver</h2>
       <div class="map" data-reveal>
-        <iframe id="map-frame" title="Carte : Cabinet Al Wissal" loading="lazy" referrerpolicy="no-referrer-when-downgrade" allowfullscreen></iframe>
+        <iframe id="map-frame" title="Carte : Cabinet Al Wissal" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
       </div>
       <div class="actions" data-reveal>
         <a class="btn btn-ghost" id="route-link" href="#contact" target="_blank" rel="noopener">Itinéraire</a>
