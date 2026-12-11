@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:; img-src 'self' data: blob:; media-src 'self' data: blob:; frame-src https://www.google.com; connect-src 'self'; form-action 'none'; base-uri 'self'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:; img-src 'self' data: blob:; media-src 'self' data: blob:; frame-src https://www.google.com; connect-src 'self' https://*.supabase.co; form-action 'none'; base-uri 'self'; object-src 'none'">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <title>Al Wissal | Psychologie &amp; bien-être</title>
 <meta name="description" content="Cabinet Al Wissal : centre pluridisciplinaire de psychologie, neuropsychologie, orthophonie et psychomotricité pour enfants, adolescents et adultes.">
@@ -715,7 +715,16 @@ window.SITE = {
   /* LOCALISATION : écrivez l'adresse exacte du cabinet (rue, quartier, ville).
      Elle sert à placer le repère sur la carte Google Maps et s'affiche sur la page Contact. */
   address: '',
-  mapQuery: 'Cabinet Al Wissal Psychologie & bien-être, Maroc'
+  mapQuery: 'Cabinet Al Wissal Psychologie & bien-être, Maroc',
+
+  /* ESPACE ADMIN (voir le guide d'installation)
+     - url / anonKey : à copier depuis Supabase > Project Settings > API.
+       La clé "anon" est publique par conception : la sécurité vient des règles (RLS) du fichier supabase-setup.sql.
+       Tant que ces deux champs sont vides, le site affiche les articles écrits ci-dessous (window.ARTICLES).
+     - adminPath : l'adresse secrète de la page de connexion, ex. https://votresite.com/#gestion-alw-7k2
+       Aucun lien du site n'y mène. Changez-la si vous voulez, en gardant des lettres, chiffres et tirets. */
+  supabase: { url: 'https://vprswjieevwuemhtxrfp.supabase.co', anonKey: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZwcnN3amllZXZ3dWVtaHR4cmZwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY5MzYyNTEsImV4cCI6MjExMjUxMjI1MX0.aDU6Fv0GnwK2LaO7vcN5qzon0y1-MMfJtAnS8fiOvqY' },
+  adminPath: 'gestion-alw-7k2'
 };
 
 /* ============================================================
@@ -880,7 +889,9 @@ window.ARTICLES = [
     "Bonjour, je m'appelle": ["Hello, my name is", "مرحباً، اسمي"],
     "E-mail :": ["Email:", "البريد الإلكتروني:"],
     "Téléphone :": ["Phone:", "الهاتف:"],
-    "Service :": ["Service:", "الخدمة:"]
+    "Service :": ["Service:", "الخدمة:"],
+    "Chargement…": ["Loading…", "جارٍ التحميل…"],
+    "Impossible de charger les articles.": ["Unable to load the articles.", "تعذّر تحميل المقالات."]
   };
   const LANGS = ['fr', 'en', 'ar'];
   let lang = '';
@@ -945,14 +956,95 @@ window.ARTICLES = [
 </script>
 
 <script>
-/* Articles : génération des listes et de la page de lecture */
+/* Articles : données (Supabase ou liste locale), listes et page de lecture */
 (() => {
   const t = window.I18N.t, lang = window.I18N.lang;
+  const S = window.SITE || {};
+  const cfg = S.supabase || {};
+  const enabled = !!(cfg.url && cfg.anonKey);
+  const base = enabled ? String(cfg.url).replace(/\/+$/, '') : '';
   const locale = { fr: 'fr-FR', en: 'en-GB', ar: 'ar-MA' }[lang];
-  const list = (window.ARTICLES || []).slice().sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   const fmt = d => { const x = new Date(d); return isNaN(x) ? '' : x.toLocaleDateString(locale, { year: 'numeric', month: 'long', day: 'numeric' }); };
   const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+  const bySort = (a, b) => (b.date || '').localeCompare(a.date || '');
 
+  /* ---------- Session administrateur (jamais de mot de passe dans le code) ---------- */
+  const SKEY = 'alw_admin_session';
+  const store = {
+    get() { try { return JSON.parse(localStorage.getItem(SKEY) || 'null'); } catch (e) { return null; } },
+    set(s) { try { if (s) localStorage.setItem(SKEY, JSON.stringify(s)); else localStorage.removeItem(SKEY); } catch (e) {} }
+  };
+  const keep = j => ({ access_token: j.access_token, refresh_token: j.refresh_token,
+    expires_at: j.expires_at || (Math.floor(Date.now() / 1000) + (j.expires_in || 3600)), email: (j.user && j.user.email) || '' });
+
+  async function authCall(grant, payload) {
+    const r = await fetch(base + '/auth/v1/token?grant_type=' + grant, {
+      method: 'POST',
+      headers: { 'apikey': cfg.anonKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.access_token) {
+      const e = new Error(j.error_description || j.msg || j.message || 'auth'); e.status = r.status; throw e;
+    }
+    return keep(j);
+  }
+  async function signIn(email, password) {
+    const s = await authCall('password', { email, password });
+    store.set(s); return s;
+  }
+  function signOut() { store.set(null); }
+  async function token() {
+    let s = store.get();
+    if (!s) return null;
+    if (s.expires_at - 60 < Math.floor(Date.now() / 1000)) {
+      try { s = await authCall('refresh_token', { refresh_token: s.refresh_token }); store.set(s); }
+      catch (e) { store.set(null); return null; }
+    }
+    return s.access_token;
+  }
+
+  /* ---------- Accès à la table "articles" ---------- */
+  async function rest(path, opt) {
+    opt = opt || {};
+    const tk = opt.auth ? await token() : null;
+    if (opt.auth && !tk) { const e = new Error('session'); e.status = 401; throw e; }
+    const headers = { 'apikey': cfg.anonKey };
+    if (tk) headers['Authorization'] = 'Bearer ' + tk;
+    else if (/^eyJ/.test(cfg.anonKey)) headers['Authorization'] = 'Bearer ' + cfg.anonKey;
+    if (opt.body !== undefined) headers['Content-Type'] = 'application/json';
+    if (opt.prefer) headers['Prefer'] = opt.prefer;
+    const r = await fetch(base + '/rest/v1/' + path, {
+      method: opt.method || 'GET', headers,
+      body: opt.body !== undefined ? JSON.stringify(opt.body) : undefined
+    });
+    if (!r.ok) {
+      const j = await r.json().catch(() => ({}));
+      const e = new Error(j.message || ('HTTP ' + r.status)); e.status = r.status; e.code = j.code; throw e;
+    }
+    return r.status === 204 ? null : r.json().catch(() => null);
+  }
+
+  const bodyList = a => Array.isArray(a.body) ? a.body
+    : String(a.body || '').split(/\n\s*\n/).map(s => s.trim()).filter(Boolean);
+  const slugify = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'article';
+
+  let cache = null;
+  async function loadList(force) {
+    if (cache && !force) return cache;
+    if (!enabled) { cache = (window.ARTICLES || []).slice().sort(bySort); return cache; }
+    const rows = await rest('articles?select=id,date,category,title,excerpt&order=date.desc,created_at.desc');
+    cache = rows || [];
+    return cache;
+  }
+  async function loadOne(id) {
+    if (!enabled) return (window.ARTICLES || []).find(x => x.id === id) || null;
+    const rows = await rest('articles?select=*&id=eq.' + encodeURIComponent(id) + '&limit=1');
+    return (rows && rows[0]) || null;
+  }
+
+  /* ---------- Affichage ---------- */
   function meta(a) {
     const m = el('div', 'a-meta');
     if (a.category) m.appendChild(el('span', 'a-cat', a.category));
@@ -960,49 +1052,91 @@ window.ARTICLES = [
     return m;
   }
 
-  document.querySelectorAll('[data-articles]').forEach(box => {
-    const limit = parseInt(box.dataset.limit || '0', 10);
-    const items = limit ? list.slice(0, limit) : list;
-    if (!items.length) {
-      const e = el('p', 'a-empty', t('Les premiers articles arrivent bientôt.'));
-      e.setAttribute('data-reveal', '');
-      box.replaceWith(e);
-      return;
-    }
-    items.forEach(a => {
-      const wrap = el('div', 'reveal'); wrap.setAttribute('data-reveal', '');
-      const card = el('article', 'card a-card');
-      card.appendChild(meta(a));
-      card.appendChild(el('h3', '', a.title));
-      card.appendChild(el('p', '', a.excerpt || ''));
-      const link = el('a', 'more-link', t('Lire l\'article'));
-      link.href = '#article/' + encodeURIComponent(a.id);
-      card.appendChild(link);
-      wrap.appendChild(card);
-      box.appendChild(wrap);
+  function paint(items, animate) {
+    document.querySelectorAll('[data-articles]').forEach(box => {
+      const limit = parseInt(box.dataset.limit || '0', 10);
+      const shown = limit ? items.slice(0, limit) : items;
+      box.textContent = '';
+      if (!shown.length) {
+        const e = el('p', 'a-empty', t('Les premiers articles arrivent bientôt.'));
+        if (animate) e.setAttribute('data-reveal', ''); else e.classList.add('a-fade');
+        box.classList.add('is-empty');
+        box.appendChild(e);
+        return;
+      }
+      box.classList.remove('is-empty');
+      shown.forEach(a => {
+        const wrap = el('div', 'reveal'); if (animate) wrap.setAttribute('data-reveal', ''); else wrap.classList.add('a-fade');
+        const card = el('article', 'card a-card');
+        card.appendChild(meta(a));
+        card.appendChild(el('h3', '', a.title));
+        card.appendChild(el('p', '', a.excerpt || ''));
+        const link = el('a', 'more-link', t('Lire l\'article'));
+        link.href = '#article/' + encodeURIComponent(a.id);
+        card.appendChild(link);
+        wrap.appendChild(card);
+        box.appendChild(wrap);
+      });
     });
-  });
+  }
 
-  // Page de lecture : appelée par le routeur
-  window.renderArticle = id => {
-    const box = document.getElementById('article-detail');
+  function paintError() {
+    document.querySelectorAll('[data-articles]').forEach(box => {
+      box.textContent = '';
+      box.appendChild(el('p', 'a-empty', t('Impossible de charger les articles.')));
+    });
+  }
+
+  async function refresh(force) {
+    try { paint(await loadList(force), !enabled); }
+    catch (e) { console.error(e); paintError(); }
+  }
+
+  if (!enabled) {
+    // Mode local : rendu immédiat, avec les animations d'origine
+    paint((window.ARTICLES || []).slice().sort(bySort), true);
+  } else {
+    document.querySelectorAll('[data-articles]').forEach(box => {
+      box.textContent = '';
+      box.appendChild(el('p', 'a-empty a-fade', t('Chargement…')));
+    });
+    refresh(true);
+  }
+
+  let renderToken = 0;
+  function build(box, a, animate) {
     box.textContent = '';
-    const a = list.find(x => x.id === id);
     const back = el('a', 'back', t('Tous les articles')); back.href = '#articles';
     box.appendChild(back);
     if (!a) { box.appendChild(el('p', 'a-empty', t('Article introuvable.'))); document.title = t('Articles | Al Wissal'); return; }
-    const h = el('h1', '', a.title); h.setAttribute('data-intro', '');
+    const h = el('h1', '', a.title); if (animate) h.setAttribute('data-intro', '');
     box.appendChild(h);
-    const m = meta(a); m.setAttribute('data-intro', ''); box.appendChild(m);
-    if (a.image) { const im = el('img', 'article-img'); im.src = a.image; im.alt = ''; box.appendChild(im); }
+    const m = meta(a); if (animate) m.setAttribute('data-intro', ''); box.appendChild(m);
+    if (a.image && /^(data:image\/|https:\/\/)/.test(a.image)) { const im = el('img', 'article-img'); im.src = a.image; im.alt = ''; box.appendChild(im); }
     const body = el('div', 'article-body');
-    (a.body || []).forEach(p => {
+    bodyList(a).forEach(p => {
       if (p.startsWith('## ')) body.appendChild(el('h3', '', p.slice(3)));
       else body.appendChild(el('p', '', p));
     });
     box.appendChild(body);
     document.title = a.title + ' | Al Wissal';
+    if (!animate) { m.classList.add('a-fade'); h.classList.add('a-fade'); body.classList.add('a-fade'); }
+  }
+
+  // Page de lecture : appelée par le routeur
+  window.renderArticle = id => {
+    const box = document.getElementById('article-detail');
+    if (!enabled) { build(box, (window.ARTICLES || []).find(x => x.id === id), true); return; }
+    const my = ++renderToken;
+    box.textContent = '';
+    const back = el('a', 'back', t('Tous les articles')); back.href = '#articles';
+    box.appendChild(back);
+    box.appendChild(el('p', 'a-empty', t('Chargement…')));
+    loadOne(id).then(a => { if (my === renderToken) build(box, a, false); })
+      .catch(e => { console.error(e); if (my === renderToken) { build(box, null, false); } });
   };
+
+  window.ALW = { enabled, cfg, base, store, signIn, signOut, token, rest, loadList, refresh, bodyList, slugify };
 })();
 </script>
 
@@ -1028,7 +1162,15 @@ window.ARTICLES = [
 
   // Adresse + carte
   const mapFrame = document.getElementById('map-frame');
-  const mapQ = S.address ? S.address : S.mapQuery;
+  let mapQ = S.address ? S.address : S.mapQuery;
+  // Appelée par l'espace admin quand l'adresse change : met à jour la ligne Adresse, l'itinéraire et la carte.
+  window.__applyAddr = () => {
+    mapQ = S.address ? S.address : S.mapQuery;
+    const row = document.getElementById('addr-row');
+    if (S.address) { document.getElementById('addr-text').textContent = S.address; row.hidden = false; } else row.hidden = true;
+    document.getElementById('route-link').href = 'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(mapQ);
+    if (mapFrame.getAttribute('src')) { mapFrame.removeAttribute('src'); if (location.hash === '#contact') loadMap(); }
+  };
   if (S.address) { document.getElementById('addr-text').textContent = S.address; document.getElementById('addr-row').hidden = false; }
   document.getElementById('route-link').href = 'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(mapQ);
   const loadMap = () => { if (!mapFrame.getAttribute('src')) mapFrame.src = 'https://www.google.com/maps?q=' + encodeURIComponent(mapQ) + '&hl=' + lang + '&z=16&output=embed'; };
@@ -1332,6 +1474,451 @@ window.ARTICLES = [
   });
 
   document.getElementById('year').textContent = new Date().getFullYear();
+})();
+</script>
+<script>
+/* Contenu modifiable depuis l'espace admin : services + coordonnées (téléphone, WhatsApp, adresse).
+   Sans base de données (url/anonKey vides), le site garde les textes écrits dans la page. */
+(() => {
+  const A = window.ALW;
+  if (!A || !A.enabled) return;
+  const t = window.I18N.t, S = window.SITE;
+  const quad = document.querySelector('.view[data-view="home"] .quad');
+  const grid = document.querySelector('.view[data-view="services"] .svc-grid');
+  const select = document.getElementById('f-service');
+  const keep = { quad: quad.innerHTML, grid: grid.innerHTML, sel: select.innerHTML };
+  quad.textContent = ''; grid.textContent = ''; while (select.options.length > 1) select.remove(1);
+
+  const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+  const NS = 'http://www.w3.org/2000/svg';
+  const ICONS = {
+    user: '<circle cx="12" cy="8" r="3.5"/><path d="M5 21v-3a7 7 0 0 1 14 0v3"/>',
+    brain: '<path d="M12 5a3 3 0 0 0-5.5 1.6A3 3 0 0 0 5 11.5a3 3 0 0 0 1.5 2.6A3 3 0 0 0 12 17V5Z"/><path d="M12 5a3 3 0 0 1 5.5 1.6A3 3 0 0 1 19 11.5a3 3 0 0 1-1.5 2.6A3 3 0 0 1 12 17V5Z"/><path d="M12 17v3"/>',
+    chat: '<path d="M4 5h16v11H10l-4.5 3.5V16H4z"/><path d="M8 9.5h8M8 12.5h5"/>',
+    body: '<circle cx="12" cy="5" r="2.2"/><path d="M12 8v6M12 10l-5-2M12 10l5 2.5M12 14l-3 6M12 14l4 5.5"/>',
+    heart: '<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.5A4 4 0 0 1 19 10c0 5.6-7 10-7 10Z"/>',
+    book: '<path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2V5Z"/><path d="M8 7h7"/>',
+    users: '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v2"/><circle cx="17" cy="9" r="2.5"/><path d="M17 14a4 4 0 0 1 4 4v2"/>',
+    star: '<path d="m12 3 2.8 5.8 6.2.9-4.5 4.4 1 6.3L12 17.4 6.5 20.4l1-6.3L3 9.7l6.2-.9L12 3Z"/>'
+  };
+  const icon = k => {
+    const s = el('span', 't-icon'); s.setAttribute('aria-hidden', 'true');
+    const svg = document.createElementNS(NS, 'svg'); svg.setAttribute('viewBox', '0 0 24 24'); svg.innerHTML = ICONS[k] || ICONS.star;
+    s.appendChild(svg); return s;
+  };
+  const list = v => Array.isArray(v) ? v.filter(Boolean) : [];
+
+  function paintServices(rows) {
+    quad.textContent = ''; grid.textContent = '';
+    while (select.options.length > 1) select.remove(1);
+    rows.forEach((r, i) => {
+      const tone = 't' + ((i % 4) + 1);
+      // carte de l'accueil
+      const w1 = el('div', 'reveal a-fade'), a = el('a', 'card t-card ' + tone); a.href = '#services';
+      a.appendChild(icon(r.icon)); a.appendChild(el('h3', '', t(r.title))); a.appendChild(el('p', '', t(r.short || '')));
+      w1.appendChild(a); quad.appendChild(w1);
+      // carte de la page Services
+      const w2 = el('div', 'reveal a-fade'), art = el('article', 'card svc ' + tone);
+      art.appendChild(icon(r.icon)); art.appendChild(el('h3', '', t(r.title)));
+      const tags = list(r.tags); if (tags.length) { const d = el('div', 'tags'); tags.forEach(x => d.appendChild(el('span', '', t(x)))); art.appendChild(d); }
+      if (r.description) art.appendChild(el('p', '', t(r.description)));
+      const checks = list(r.checks); if (checks.length) { const ul = el('ul', 'checks'); checks.forEach(x => ul.appendChild(el('li', '', t(x)))); art.appendChild(ul); }
+      w2.appendChild(art); grid.appendChild(w2);
+      // liste du formulaire de contact
+      const o = el('option', '', t(r.title)); o.value = r.title; select.appendChild(o);
+    });
+  }
+
+  /* ---------- coordonnées ---------- */
+  const OLD = { p: '05 21 22 26 98', tel: '+212521222698', w: '06 61 47 09 61', wa: '212661470961' };
+  const cur = { p: OLD.p, tel: OLD.tel, w: OLD.w, wa: OLD.wa };
+  const digits = s => String(s || '').replace(/\D/g, '');
+  const toTel = s => { const d = digits(s); return d ? (d.startsWith('212') ? '+' + d : d.startsWith('0') ? '+212' + d.slice(1) : '+212' + d) : ''; };
+  const toWa = s => { const d = digits(s); return d.startsWith('212') ? d : d.startsWith('0') ? '212' + d.slice(1) : d ? '212' + d : ''; };
+
+  function replaceText(from, to) {
+    if (!from || from === to) return;
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, { acceptNode: n => n.parentElement && !/^(SCRIPT|STYLE)$/.test(n.parentElement.tagName) && n.nodeValue.includes(from) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT });
+    const nodes = []; while (walker.nextNode()) nodes.push(walker.currentNode);
+    nodes.forEach(n => { n.nodeValue = n.nodeValue.split(from).join(to); });
+    document.querySelectorAll('[aria-label]').forEach(e => { const v = e.getAttribute('aria-label'); if (v.includes(from)) e.setAttribute('aria-label', v.split(from).join(to)); });
+  }
+
+  function applySettings(map) {
+    map = map || {};
+    const p = (map.phone || '').trim(), w = (map.whatsapp || '').trim();
+    if (p && toTel(p)) {
+      document.querySelectorAll('a[href^="tel:"]').forEach(a => { a.href = 'tel:' + toTel(p); });
+      replaceText(cur.p, p); cur.p = p; cur.tel = toTel(p);
+    }
+    if (w && toWa(w)) {
+      const nw = toWa(w);
+      document.querySelectorAll('a[href*="wa.me/"]').forEach(a => { a.href = a.href.replace(/wa\.me\/\d+/, 'wa.me/' + nw); });
+      replaceText(cur.w, w); cur.w = w; cur.wa = nw; S.phone = nw;
+    }
+    S.address = (map.address || '').trim();
+    if (window.__applyAddr) window.__applyAddr();
+  }
+
+  /* ---------- chargement ---------- */
+  async function loadServices() {
+    try { paintServices((await A.rest('services?select=*&order=position.asc,created_at.asc')) || []); }
+    catch (e) { console.error(e); quad.innerHTML = keep.quad; grid.innerHTML = keep.grid; select.innerHTML = keep.sel; }
+  }
+  async function loadSettings() {
+    try { const rows = (await A.rest('site_settings?select=key,value')) || []; const m = {}; rows.forEach(r => { m[r.key] = r.value; }); applySettings(m); }
+    catch (e) { console.error(e); }
+  }
+  loadServices(); loadSettings();
+  window.ALWC = { loadServices, loadSettings, ICONS };
+})();
+</script>
+<script>
+/* Espace admin caché : articles, services, coordonnées.
+   Accès uniquement par l'adresse secrète (SITE.adminPath). Aucun lien visible sur le site.
+   La vraie protection est côté Supabase (règles RLS) : voir supabase-setup.sql. */
+(() => {
+  const A = window.ALW, S = window.SITE || {};
+  const PATH = '#' + (S.adminPath || 'gestion-alw-7k2');
+  const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+
+  const css = document.createElement('style');
+  css.textContent = `
+  .a-fade{animation:aFade .55s both}
+  @keyframes aFade{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+  @media (prefers-reduced-motion:reduce){.a-fade{animation:none}}
+  .adm{position:fixed;inset:0;z-index:200;overflow-y:auto;background:var(--bg);color:var(--ink);padding:clamp(18px,4vw,48px)}
+  .adm[hidden]{display:none}
+  .adm-in{max-width:880px;margin-inline:auto}
+  .adm-top{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:18px}
+  .adm-top h1{font-size:clamp(1.5rem,3vw,2rem)}
+  .adm-top .adm-btns{display:flex;flex-wrap:wrap;gap:10px}
+  .adm .btn{min-height:44px;padding:0 22px;font-size:.92rem;transform:none}
+  .adm .btn-ghost{background:transparent;border-color:var(--line);color:var(--ink)}
+  .adm .btn-ghost:hover{border-color:var(--teal-deep);color:var(--teal-deep)}
+  .adm .btn-danger{background:transparent;border-color:rgba(240,165,150,.5);color:var(--err)}
+  .adm .btn-sm{min-height:36px;padding:0 16px;font-size:.85rem}
+  .adm .btn:disabled{opacity:.55;cursor:default}
+  .adm-tabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px}
+  .adm-tab{min-height:40px;padding:0 20px;border-radius:999px;border:1px solid var(--line);background:transparent;color:var(--muted);font-weight:700;cursor:pointer}
+  .adm-tab[aria-selected="true"]{background:var(--teal-deep);border-color:var(--teal-deep);color:var(--bg)}
+  .adm-card{background:var(--surface);border:1px solid var(--line);border-radius:24px;padding:clamp(20px,3vw,34px)}
+  .adm-card.narrow{max-width:460px;margin:8vh auto 0}
+  .adm-card h2{font-size:1.5rem;margin-bottom:6px}
+  .adm-card p{color:var(--muted);max-width:none}
+  .adm-field{display:grid;gap:6px;margin-top:18px}
+  .adm-field label{font-size:.85rem;font-weight:700;color:var(--teal-deep)}
+  .adm-field input:not([type=checkbox]),.adm-field textarea,.adm-field select{width:100%;padding:12px 14px;border-radius:14px;border:1px solid var(--line);background:rgba(255,255,255,.06);color:var(--ink);font-size:1rem;line-height:1.5}
+  .adm-field select option{color:#111}
+  .adm-field textarea{resize:vertical;min-height:110px}
+  .adm-field textarea.tall{min-height:260px}
+  .adm-field small{color:var(--muted);font-size:.82rem;line-height:1.5}
+  .adm-row{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  @media (max-width:600px){.adm-row{grid-template-columns:1fr}}
+  .adm-check{display:inline-flex;gap:8px;align-items:center;color:var(--ink);font-weight:400}
+  .adm-msg{margin-top:16px;min-height:1.4em;font-size:.92rem;color:var(--muted)}
+  .adm-msg.err{color:var(--err)}
+  .adm-msg.ok{color:#A8D0BE}
+  .adm-list{display:grid;gap:12px;margin-top:22px}
+  .adm-item{display:grid;grid-template-columns:1fr auto;gap:12px 18px;align-items:center;padding:16px 18px;border:1px solid var(--line);border-radius:18px;background:rgba(255,255,255,.04)}
+  @media (max-width:600px){.adm-item{grid-template-columns:1fr}}
+  .adm-item h3{font-size:1.1rem}
+  .adm-item small{color:var(--muted);display:block;margin-top:4px}
+  .adm-item .adm-acts{display:flex;gap:8px;flex-wrap:wrap}
+  .adm-badge{display:inline-block;margin-inline-start:8px;padding:1px 9px;border-radius:999px;background:rgba(240,165,150,.16);color:var(--err);font-size:.72rem;font-weight:700;font-family:Lato,sans-serif}
+  .adm-img{margin-top:8px;display:grid;gap:10px;justify-items:start}
+  .adm-img img{max-width:280px;width:100%;border-radius:14px;border:1px solid var(--line)}
+  .adm-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:26px}
+  .adm-pill{position:fixed;left:clamp(14px,3vw,26px);bottom:calc(env(safe-area-inset-bottom,0px) + clamp(14px,3vw,26px));z-index:30;padding:9px 16px;border-radius:999px;background:var(--teal-deep);color:var(--bg);font-size:.82rem;font-weight:700;text-decoration:none;box-shadow:var(--shadow)}
+  body.adm-open{overflow:hidden}
+  `;
+  document.head.appendChild(css);
+
+  const root = el('div', 'adm'); root.hidden = true; root.setAttribute('role', 'dialog'); root.setAttribute('aria-modal', 'true'); root.setAttribute('aria-label', 'Espace admin');
+  document.body.appendChild(root);
+  const pill = el('a', 'adm-pill', 'Espace admin'); pill.href = PATH; pill.hidden = true; document.body.appendChild(pill);
+  const syncPill = () => { pill.hidden = !(A && A.enabled && A.store.get()) || root.hidden === false; };
+
+  const clear = () => { root.textContent = ''; };
+  const inner = () => { clear(); const w = el('div', 'adm-in'); root.appendChild(w); return w; };
+  const todayISO = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+  const field = (label, control, hint) => {
+    const w = el('div', 'adm-field'); const l = el('label', '', label);
+    if (!control.id) control.id = 'adm-' + Math.random().toString(36).slice(2, 8);
+    l.htmlFor = control.id; w.appendChild(l); w.appendChild(control);
+    if (hint) w.appendChild(el('small', '', hint));
+    return w;
+  };
+  const input = (type, val) => { const i = el('input'); i.type = type; i.value = val || ''; return i; };
+  const area = (val, rows, cls) => { const t = el('textarea', cls || ''); t.rows = rows || 4; t.value = val || ''; return t; };
+  const msg = () => { const m = el('p', 'adm-msg'); m.setAttribute('role', 'status'); m.setAttribute('aria-live', 'polite'); return m; };
+  const say = (m, text, kind) => { m.textContent = text; m.className = 'adm-msg' + (kind ? ' ' + kind : ''); };
+  const btn = (text, cls, fn) => { const b = el('button', 'btn ' + (cls || 'btn-ghost'), text); b.type = 'button'; if (fn) b.onclick = fn; return b; };
+  const closeAdmin = () => { location.hash = '#home'; };
+  const lines = v => String(v || '').split('\n').map(s => s.trim()).filter(Boolean);
+  const commas = v => String(v || '').split(',').map(s => s.trim()).filter(Boolean);
+  const expired = e => { if (e && e.status === 401) { A.signOut(); syncPill(); viewLogin(explain(e)); return true; } return false; };
+  const explain = e => {
+    if (e && e.status === 401) return 'Session expirée ou accès refusé. Reconnectez-vous.';
+    if (e && e.status === 403) return 'Accès refusé : ce compte n\'est pas autorisé à modifier le site.';
+    if (e && (e.status === 400 || e.status === 422) && /invalid|credential/i.test(e.message)) return 'E-mail ou mot de passe incorrect.';
+    if (e && e.message === 'Failed to fetch') return 'Pas de connexion internet. Réessayez.';
+    return 'Une erreur est survenue : ' + (e && e.message ? e.message : 'inconnue');
+  };
+
+  /* réduit une photo pour qu'elle reste légère (max 1400 px, JPEG) */
+  function shrink(file) {
+    return new Promise((res, rej) => {
+      const fr = new FileReader();
+      fr.onerror = () => rej(new Error('Lecture de l\'image impossible.'));
+      fr.onload = () => {
+        const im = new Image();
+        im.onerror = () => rej(new Error('Ce fichier n\'est pas une image valide.'));
+        im.onload = () => {
+          const k = Math.min(1, 1400 / Math.max(im.width, im.height));
+          const c = document.createElement('canvas'); c.width = Math.round(im.width * k); c.height = Math.round(im.height * k);
+          c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+          let q = .82, out = c.toDataURL('image/jpeg', q);
+          while (out.length > 700000 && q > .4) { q -= .1; out = c.toDataURL('image/jpeg', q); }
+          res(out);
+        };
+        im.src = fr.result;
+      };
+      fr.readAsDataURL(file);
+    });
+  }
+
+  /* ---------- écrans : accès ---------- */
+  function viewDisabled() {
+    const w = inner(), c = el('div', 'adm-card narrow');
+    c.appendChild(el('h2', '', 'Espace admin non activé'));
+    c.appendChild(el('p', '', 'La base de données n\'est pas encore reliée au site. Suivez le guide d\'installation (Supabase), puis renseignez « url » et « anonKey » dans les réglages du site.'));
+    const b = btn('Retour au site', 'btn-primary', closeAdmin); b.style.marginTop = '22px'; c.appendChild(b); w.appendChild(c);
+  }
+
+  function viewLogin(note) {
+    const w = inner(), c = el('form', 'adm-card narrow'); c.noValidate = true;
+    c.appendChild(el('h2', '', 'Espace admin')); c.appendChild(el('p', '', 'Connectez-vous pour gérer le contenu du site.'));
+    const em = input('email'); em.autocomplete = 'username'; const pw = input('password'); pw.autocomplete = 'current-password';
+    c.appendChild(field('Adresse e-mail', em)); c.appendChild(field('Mot de passe', pw));
+    const m = msg(); c.appendChild(m); if (note) say(m, note, 'err');
+    const row = el('div', 'adm-actions'), go = el('button', 'btn btn-primary', 'Se connecter'); go.type = 'submit';
+    row.appendChild(go); row.appendChild(btn('Retour au site', 'btn-ghost', closeAdmin)); c.appendChild(row);
+    c.addEventListener('submit', async ev => {
+      ev.preventDefault();
+      if (!em.value.trim() || !pw.value) { say(m, 'Saisissez votre e-mail et votre mot de passe.', 'err'); return; }
+      go.disabled = true; say(m, 'Connexion…');
+      try { await A.signIn(em.value.trim(), pw.value); viewArticles(); syncPill(); } catch (e) { say(m, explain(e), 'err'); go.disabled = false; }
+    });
+    w.appendChild(c); em.focus();
+  }
+
+  /* ---------- cadre commun avec onglets ---------- */
+  function shell(active, title) {
+    const w = inner(), top = el('div', 'adm-top'); top.appendChild(el('h1', '', title));
+    const bs = el('div', 'adm-btns');
+    bs.appendChild(btn('Voir le site', 'btn-ghost', closeAdmin));
+    bs.appendChild(btn('Se déconnecter', 'btn-ghost', () => { A.signOut(); syncPill(); viewLogin(); }));
+    top.appendChild(bs); w.appendChild(top);
+    const tabs = el('div', 'adm-tabs'); tabs.setAttribute('role', 'tablist');
+    [['articles', 'Articles', () => viewArticles()], ['services', 'Services', () => viewServices()], ['contact', 'Coordonnées', () => viewSettings()]].forEach(([k, label, fn]) => {
+      const b = el('button', 'adm-tab', label); b.type = 'button'; b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', String(k === active)); b.onclick = fn; tabs.appendChild(b);
+    });
+    w.appendChild(tabs);
+    const card = el('div', 'adm-card'); w.appendChild(card);
+    return { w, card };
+  }
+
+  /* ---------- ARTICLES ---------- */
+  async function viewArticles(flash) {
+    const { card } = shell('articles', 'Gérer le site');
+    const head = el('div', 'adm-actions'); head.style.margin = '0 0 4px';
+    head.appendChild(btn('+ Nouvel article', 'btn-primary', () => editArticle(null))); card.appendChild(head);
+    const m = msg(); card.appendChild(m);
+    const list = el('div', 'adm-list'); card.appendChild(list);
+    say(m, flash || 'Chargement…', flash ? 'ok' : '');
+    try {
+      const items = await A.loadList(true);
+      if (!flash) say(m, items.length ? items.length + ' article' + (items.length > 1 ? 's' : '') + ' publié' + (items.length > 1 ? 's' : '') + '.' : 'Aucun article pour le moment. Cliquez sur « + Nouvel article ».');
+      items.forEach(a => {
+        const it = el('div', 'adm-item'), left = el('div'); left.appendChild(el('h3', '', a.title));
+        left.appendChild(el('small', '', [a.date, a.category].filter(Boolean).join(' · ')));
+        const acts = el('div', 'adm-acts');
+        const ed = btn('Modifier', 'btn-ghost btn-sm', async () => { ed.disabled = true; try { editArticle((await A.rest('articles?select=*&id=eq.' + encodeURIComponent(a.id) + '&limit=1'))[0]); } catch (e) { say(m, explain(e), 'err'); ed.disabled = false; } });
+        const del = btn('Supprimer', 'btn-danger btn-sm', async () => {
+          if (!confirm('Supprimer définitivement l\'article « ' + a.title + ' » ?\nCette action est irréversible.')) return;
+          del.disabled = true;
+          try { await A.rest('articles?id=eq.' + encodeURIComponent(a.id), { method: 'DELETE', auth: true, prefer: 'return=minimal' }); await A.refresh(true); viewArticles('Article supprimé.'); }
+          catch (e) { if (!expired(e)) { say(m, explain(e), 'err'); del.disabled = false; } }
+        });
+        acts.appendChild(ed); acts.appendChild(del); it.appendChild(left); it.appendChild(acts); list.appendChild(it);
+      });
+    } catch (e) { say(m, explain(e), 'err'); }
+  }
+
+  function editArticle(a) {
+    const isNew = !a, w = inner();
+    const top = el('div', 'adm-top'); top.appendChild(el('h1', '', isNew ? 'Nouvel article' : 'Modifier l\'article')); w.appendChild(top);
+    const f = el('form', 'adm-card'); f.noValidate = true; w.appendChild(f);
+    const title = input('text', a && a.title); title.maxLength = 160;
+    const cat = input('text', a && a.category); cat.maxLength = 60;
+    const date = input('date', (a && a.date) || todayISO());
+    const exc = area(a && a.excerpt, 3); exc.maxLength = 400;
+    const body = area(a ? A.bodyList(a).join('\n\n') : '', 12, 'tall');
+    f.appendChild(field('Titre', title));
+    const r = el('div', 'adm-row'); r.appendChild(field('Catégorie', cat, 'Ex. : Enfants, Couple, Le cabinet')); r.appendChild(field('Date', date)); f.appendChild(r);
+    f.appendChild(field('Résumé (1 ou 2 phrases)', exc, 'Affiché sur la carte de l\'article, dans la liste.'));
+    f.appendChild(field('Texte de l\'article', body, 'Séparez les paragraphes par une ligne vide. Pour un sous-titre, commencez la ligne par ## (ou utilisez le bouton ci-dessous).'));
+    const sub = btn('+ Insérer un sous-titre', 'btn-ghost btn-sm', () => { const p = body.selectionStart, v = body.value; body.value = v.slice(0, p) + (p && !/\n\n$/.test(v.slice(0, p)) ? '\n\n' : '') + '## ' + v.slice(p); body.focus(); }); sub.style.marginTop = '10px'; f.appendChild(sub);
+    let image = (a && a.image) || '';
+    const imgBox = el('div', 'adm-img'), file = input('file'); file.accept = 'image/*';
+    const draw = () => { imgBox.textContent = ''; if (image) { const im = el('img'); im.src = image; im.alt = 'Aperçu'; imgBox.appendChild(im); imgBox.appendChild(btn('Retirer l\'image', 'btn-ghost btn-sm', () => { image = ''; file.value = ''; draw(); })); } };
+    draw();
+    const m = msg();
+    file.addEventListener('change', async () => { if (!file.files[0]) return; say(m, 'Préparation de l\'image…'); try { image = await shrink(file.files[0]); draw(); say(m, ''); } catch (e) { say(m, e.message, 'err'); } });
+    const ig = field('Image (facultatif)', file, 'La photo est automatiquement réduite pour que le site reste rapide.'); ig.appendChild(imgBox); f.appendChild(ig);
+    f.appendChild(m);
+    const row = el('div', 'adm-actions'), save = el('button', 'btn btn-primary', isNew ? 'Publier l\'article' : 'Enregistrer'); save.type = 'submit';
+    row.appendChild(save); row.appendChild(btn('Annuler', 'btn-ghost', () => viewArticles())); f.appendChild(row);
+    f.addEventListener('submit', async ev => {
+      ev.preventDefault();
+      const rec = { title: title.value.trim(), category: cat.value.trim() || null, date: date.value, excerpt: exc.value.trim() || null, body: body.value.trim(), image: image || null };
+      if (!rec.title) { say(m, 'Le titre est obligatoire.', 'err'); title.focus(); return; }
+      if (!rec.date) { say(m, 'La date est obligatoire.', 'err'); date.focus(); return; }
+      if (!rec.body) { say(m, 'Le texte de l\'article est vide.', 'err'); body.focus(); return; }
+      save.disabled = true; say(m, 'Enregistrement…');
+      try {
+        if (isNew) {
+          const id = A.slugify(rec.title);
+          try { await A.rest('articles', { method: 'POST', auth: true, prefer: 'return=minimal', body: Object.assign({ id }, rec) }); }
+          catch (e) { if (e.status === 409) await A.rest('articles', { method: 'POST', auth: true, prefer: 'return=minimal', body: Object.assign({ id: id + '-' + Math.random().toString(36).slice(2, 6) }, rec) }); else throw e; }
+        } else await A.rest('articles?id=eq.' + encodeURIComponent(a.id), { method: 'PATCH', auth: true, prefer: 'return=minimal', body: rec });
+        await A.refresh(true);
+        viewArticles(isNew ? 'Article publié. Il est déjà visible sur le site.' : 'Modifications enregistrées.');
+      } catch (e) { if (!expired(e)) { say(m, explain(e), 'err'); save.disabled = false; } }
+    });
+    title.focus();
+  }
+
+  /* ---------- SERVICES ---------- */
+  const ICON_NAMES = [['user', 'Personne'], ['brain', 'Cerveau'], ['chat', 'Discussion'], ['body', 'Corps'], ['heart', 'Cœur'], ['book', 'Livre'], ['users', 'Groupe'], ['star', 'Étoile']];
+
+  async function viewServices(flash) {
+    const { card } = shell('services', 'Gérer le site');
+    const head = el('div', 'adm-actions'); head.style.margin = '0 0 4px';
+    head.appendChild(btn('+ Nouveau service', 'btn-primary', () => editService(null))); card.appendChild(head);
+    const m = msg(); card.appendChild(m);
+    const list = el('div', 'adm-list'); card.appendChild(list);
+    say(m, flash || 'Chargement…', flash ? 'ok' : '');
+    try {
+      const rows = (await A.rest('services?select=id,title,short,tags,visible,position&order=position.asc,created_at.asc', { auth: true })) || [];
+      if (!flash) say(m, rows.length ? rows.length + ' service' + (rows.length > 1 ? 's' : '') + '. Utilisez ↑ ↓ pour changer l\'ordre d\'affichage.' : 'Aucun service pour le moment. Cliquez sur « + Nouveau service ».');
+      const move = async (i, d) => {
+        const j = i + d; if (j < 0 || j >= rows.length) return;
+        const order = rows.slice(); const [x] = order.splice(i, 1); order.splice(j, 0, x);
+        try { for (let k = 0; k < order.length; k++) { if (order[k].position !== (k + 1) * 10) await A.rest('services?id=eq.' + encodeURIComponent(order[k].id), { method: 'PATCH', auth: true, prefer: 'return=minimal', body: { position: (k + 1) * 10 } }); } window.ALWC && window.ALWC.loadServices(); viewServices('Ordre modifié.'); }
+        catch (e) { if (!expired(e)) say(m, explain(e), 'err'); }
+      };
+      rows.forEach((r, i) => {
+        const it = el('div', 'adm-item'), left = el('div'), h = el('h3', '', r.title);
+        if (r.visible === false) h.appendChild(el('span', 'adm-badge', 'Masqué'));
+        left.appendChild(h); left.appendChild(el('small', '', (r.short || '').slice(0, 90)));
+        const acts = el('div', 'adm-acts');
+        const up = btn('↑', 'btn-ghost btn-sm', () => move(i, -1)); up.setAttribute('aria-label', 'Monter'); up.disabled = i === 0;
+        const dn = btn('↓', 'btn-ghost btn-sm', () => move(i, 1)); dn.setAttribute('aria-label', 'Descendre'); dn.disabled = i === rows.length - 1;
+        const ed = btn('Modifier', 'btn-ghost btn-sm', async () => { ed.disabled = true; try { editService((await A.rest('services?select=*&id=eq.' + encodeURIComponent(r.id) + '&limit=1', { auth: true }))[0]); } catch (e) { if (!expired(e)) { say(m, explain(e), 'err'); ed.disabled = false; } } });
+        const del = btn('Supprimer', 'btn-danger btn-sm', async () => {
+          if (!confirm('Supprimer définitivement le service « ' + r.title + ' » ?\nCette action est irréversible.')) return;
+          del.disabled = true;
+          try { await A.rest('services?id=eq.' + encodeURIComponent(r.id), { method: 'DELETE', auth: true, prefer: 'return=minimal' }); window.ALWC && window.ALWC.loadServices(); viewServices('Service supprimé.'); }
+          catch (e) { if (!expired(e)) { say(m, explain(e), 'err'); del.disabled = false; } }
+        });
+        [up, dn, ed, del].forEach(b => acts.appendChild(b)); it.appendChild(left); it.appendChild(acts); list.appendChild(it);
+      });
+    } catch (e) { if (!expired(e)) say(m, explain(e), 'err'); }
+  }
+
+  function editService(s) {
+    const isNew = !s, w = inner();
+    const top = el('div', 'adm-top'); top.appendChild(el('h1', '', isNew ? 'Nouveau service' : 'Modifier le service')); w.appendChild(top);
+    const f = el('form', 'adm-card'); f.noValidate = true; w.appendChild(f);
+    const title = input('text', s && s.title); title.maxLength = 60;
+    const short = area(s && s.short, 2); short.maxLength = 200;
+    const desc = area(s && s.description, 3); desc.maxLength = 400;
+    const tags = input('text', s && (s.tags || []).join(', ')); tags.maxLength = 120;
+    const checks = area(s && (s.checks || []).join('\n'), 4);
+    const icon = el('select'); ICON_NAMES.forEach(([k, l]) => { const o = el('option', '', l); o.value = k; if (s && s.icon === k) o.selected = true; icon.appendChild(o); });
+    const vis = input('checkbox'); vis.checked = s ? s.visible !== false : true;
+    f.appendChild(field('Nom du service', title, 'Ex. : Psychologie'));
+    f.appendChild(field('Phrase courte (carte de la page d\'accueil)', short));
+    f.appendChild(field('Description (page Services)', desc));
+    f.appendChild(field('Public concerné (séparé par des virgules)', tags, 'Ex. : Enfants, Adolescents, Adultes'));
+    f.appendChild(field('Points clés (un par ligne)', checks, 'Ex. : Bilan, Suivi individuel, Rééducation'));
+    f.appendChild(field('Icône', icon));
+    const vl = el('label', 'adm-check'); vl.appendChild(vis); vl.appendChild(document.createTextNode('Afficher ce service sur le site'));
+    const vw = el('div', 'adm-field'); vw.appendChild(vl); vw.appendChild(el('small', '', 'Décochez pour le masquer temporairement sans le supprimer.')); f.appendChild(vw);
+    const m = msg(); f.appendChild(m);
+    const row = el('div', 'adm-actions'), save = el('button', 'btn btn-primary', isNew ? 'Ajouter le service' : 'Enregistrer'); save.type = 'submit';
+    row.appendChild(save); row.appendChild(btn('Annuler', 'btn-ghost', () => viewServices())); f.appendChild(row);
+    f.addEventListener('submit', async ev => {
+      ev.preventDefault();
+      if (!title.value.trim()) { say(m, 'Le nom du service est obligatoire.', 'err'); title.focus(); return; }
+      const rec = { title: title.value.trim(), short: short.value.trim() || null, description: desc.value.trim() || null, tags: commas(tags.value), checks: lines(checks.value), icon: icon.value, visible: vis.checked };
+      save.disabled = true; say(m, 'Enregistrement…');
+      try {
+        if (isNew) {
+          const id = A.slugify(rec.title);
+          try { await A.rest('services', { method: 'POST', auth: true, prefer: 'return=minimal', body: Object.assign({ id }, rec) }); }
+          catch (e) { if (e.status === 409) await A.rest('services', { method: 'POST', auth: true, prefer: 'return=minimal', body: Object.assign({ id: id + '-' + Math.random().toString(36).slice(2, 6) }, rec) }); else throw e; }
+        } else await A.rest('services?id=eq.' + encodeURIComponent(s.id), { method: 'PATCH', auth: true, prefer: 'return=minimal', body: rec });
+        window.ALWC && window.ALWC.loadServices();
+        viewServices(isNew ? 'Service ajouté. Il est déjà visible sur le site.' : 'Modifications enregistrées.');
+      } catch (e) { if (!expired(e)) { say(m, explain(e), 'err'); save.disabled = false; } }
+    });
+    title.focus();
+  }
+
+  /* ---------- COORDONNÉES ---------- */
+  async function viewSettings(flash) {
+    const { card } = shell('contact', 'Gérer le site');
+    card.appendChild(el('h2', '', 'Coordonnées du cabinet'));
+    card.appendChild(el('p', '', 'Ces informations sont reprises partout sur le site (page Contact, bas de page, boutons Appeler et WhatsApp).'));
+    const m = msg(); say(m, flash || 'Chargement…', flash ? 'ok' : '');
+    let cur = {};
+    try { ((await A.rest('site_settings?select=key,value')) || []).forEach(r => { cur[r.key] = r.value; }); if (!flash) say(m, ''); } catch (e) { say(m, explain(e), 'err'); }
+    const f = el('form'); f.noValidate = true; card.appendChild(f);
+    const phone = input('text', cur.phone || '05 21 22 26 98'), wa = input('text', cur.whatsapp || '06 61 47 09 61'), addr = input('text', cur.address || '');
+    phone.inputMode = 'tel'; wa.inputMode = 'tel'; addr.maxLength = 200;
+    f.appendChild(field('Téléphone', phone, 'Ex. : 05 21 22 26 98'));
+    f.appendChild(field('WhatsApp', wa, 'Ex. : 06 61 47 09 61'));
+    f.appendChild(field('Adresse du cabinet', addr, 'Rue, quartier, ville. Elle apparaît sur la page Contact et place le repère sur la carte. Laissez vide pour ne pas l\'afficher.'));
+    f.appendChild(m);
+    const row = el('div', 'adm-actions'), save = el('button', 'btn btn-primary', 'Enregistrer'); save.type = 'submit'; row.appendChild(save); f.appendChild(row);
+    f.addEventListener('submit', async ev => {
+      ev.preventDefault();
+      const ok = v => v.replace(/\D/g, '').length >= 9;
+      if (!ok(phone.value)) { say(m, 'Numéro de téléphone invalide.', 'err'); phone.focus(); return; }
+      if (!ok(wa.value)) { say(m, 'Numéro WhatsApp invalide.', 'err'); wa.focus(); return; }
+      save.disabled = true; say(m, 'Enregistrement…');
+      try {
+        await A.rest('site_settings?on_conflict=key', { method: 'POST', auth: true, prefer: 'resolution=merge-duplicates,return=minimal', body: [{ key: 'phone', value: phone.value.trim() }, { key: 'whatsapp', value: wa.value.trim() }, { key: 'address', value: addr.value.trim() }] });
+        window.ALWC && window.ALWC.loadSettings();
+        viewSettings('Coordonnées enregistrées. Le site est à jour.');
+      } catch (e) { if (!expired(e)) { say(m, explain(e), 'err'); save.disabled = false; } }
+    });
+  }
+
+  /* ---------- ouverture / fermeture selon l'adresse secrète ---------- */
+  function sync() {
+    const open = location.hash === PATH;
+    if (open && !root.hidden) { syncPill(); return; }
+    root.hidden = !open; document.body.classList.toggle('adm-open', open);
+    if (open) { if (!A || !A.enabled) viewDisabled(); else if (A.store.get()) viewArticles(); else viewLogin(); } else clear();
+    syncPill();
+  }
+  window.addEventListener('hashchange', sync);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !root.hidden) closeAdmin(); });
+  sync();
 })();
 </script>
 </body>
